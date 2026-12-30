@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR code Generator</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Poppins,system-ui,Roboto,Arial,sans-serif;background:#2b3e34;min-height:100vh;display:flex;padding:16px}
+.card{margin:auto;width:100%;max-width:560px;background:#ebf2ee;border-radius:18px;padding:36px 24px;text-align:center;box-shadow:0 12px 30px #0005}
+h1{color:#2b3e34;font-size:28px}
+p{color:#555;font-size:14px;margin:10px 0 28px}
+input{width:100%;padding:15px;font:inherit;font-size:16px;border:2px solid #111;border-radius:10px;background:#fff;color:#111}
+.row{display:flex;gap:12px;margin-top:20px}
+button{flex:1;padding:15px 8px;border:0;border-radius:10px;font:inherit;font-weight:700;color:#fff;background:#2b3e34;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid #6aa583;outline-offset:2px}
+.red{background:#d63a42}
+#out{display:none;margin-top:24px}
+#img{width:100%;max-width:260px;image-rendering:pixelated;border-radius:8px}
+#save{display:block;width:100%;margin-top:14px}
+#msg{margin:12px 0 0;color:#b3262e;min-height:1em}
+/*EXTRA*/
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>QR code Generator</h1>
+  <p>Enter your text or URL to generate a QR Code</p>
+  <input id="text" placeholder="Enter your URL or text here..." autocomplete="off">
+  <div class="row">
+    <button id="gen">Generate QR Code</button>
+    <button id="clear" class="red">Clear</button>
+  </div>
+  <div id="out"><img id="img" alt="QR code"><button id="save">Download PNG</button></div>
+  <p id="msg" role="status"></p>
+</main>
+<script>
+// ===== QR encoder (byte mode, error level M, versions 1-40) =====
+const ECC=[10,16,26,18,24,16,18,22,22,26,30,22,22,24,24,28,28,26,26,26,26,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28];
+const BLOCKS=[1,1,1,2,2,4,4,4,5,5,5,8,9,9,10,10,11,13,14,16,17,17,18,20,21,23,25,26,28,29,31,33,35,37,38,40,43,45,47,49];
+// Number of modules available for data + ECC
+function rawBits(v){let r=(16*v+128)*v+64;if(v>1){const a=Math.floor(v/7)+2;r-=(25*a-10)*a-55;if(v>6)r-=36}return r}
+// Reed-Solomon math in GF(256)
+function mul(x,y){let z=0;for(let i=7;i>=0;i--){z=(z<<1)^((z>>>7)*0x11D);z^=((y>>>i)&1)*x}return z}
+function divisor(n){const r=Array(n).fill(0);r[n-1]=1;let root=1;for(let i=0;i<n;i++){for(let j=0;j<n;j++){r[j]=mul(r[j],root);if(j+1<n)r[j]^=r[j+1]}root=mul(root,2)}return r}
+function remainder(data,div){const r=div.map(()=>0);for(const b of data){const f=b^r.shift();r.push(0);div.forEach((c,i)=>r[i]^=mul(c,f))}return r}
+
+function makeQR(text){
+  const bytes=new TextEncoder().encode(text);
+  let v=1,cap,lenBits;
+  for(;;v++){
+    if(v>40)return null; // too long
+    cap=Math.floor(rawBits(v)/8)-ECC[v-1]*BLOCKS[v-1];
+    lenBits=v<10?8:16;
+    if(4+lenBits+bytes.length*8<=cap*8)break;
+  }
+  // Build data bits
+  const bits=[];
+  const put=(val,n)=>{for(let i=n-1;i>=0;i--)bits.push((val>>>i)&1)};
+  put(4,4);put(bytes.length,lenBits);bytes.forEach(b=>put(b,8));
+  put(0,Math.min(4,cap*8-bits.length));
+  while(bits.length%8)bits.push(0);
+  for(let pad=0xEC;bits.length<cap*8;pad^=0xEC^0x11)put(pad,8);
+  const data=[];for(let i=0;i<bits.length;i+=8)data.push(parseInt(bits.slice(i,i+8).join(''),2));
+  // Split into blocks, add ECC, interleave
+  const nb=BLOCKS[v-1],ne=ECC[v-1],raw=Math.floor(rawBits(v)/8);
+  const nShort=nb-raw%nb,shortLen=Math.floor(raw/nb),div=divisor(ne),blocks=[];
+  for(let i=0,k=0;i<nb;i++){
+    const d=data.slice(k,k+=shortLen-ne+(i<nShort?0:1));
+    const e=remainder(d,div);
+    if(i<nShort)d.push(null);
+    blocks.push(d.concat(e));
+  }
+  const all=[];
+  for(let i=0;i<blocks[0].length;i++)for(const b of blocks)if(b[i]!==null)all.push(b[i]);
+  // Draw fixed patterns
+  const size=v*4+17;
+  const m=Array.from({length:size},()=>Array(size).fill(false));
+  const fixed=m.map(r=>r.slice());
+  const set=(x,y,d)=>{m[y][x]=!!d;fixed[y][x]=true};
+  for(let i=0;i<size;i++){set(6,i,i%2==0);set(i,6,i%2==0)}
+  for(const [cx,cy] of [[3,3],[size-4,3],[3,size-4]])
+    for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){
+      const x=cx+dx,y=cy+dy,d=Math.max(Math.abs(dx),Math.abs(dy));
+      if(x>=0&&x<size&&y>=0&&y<size)set(x,y,d!=2&&d!=4);
+    }
+  if(v>1){
+    const n=Math.floor(v/7)+2,step=v==32?26:Math.ceil((v*4+4)/(n*2-2))*2,pos=[6];
+    for(let p=size-7;pos.length<n;p-=step)pos.splice(1,0,p);
+    pos.forEach((x,i)=>pos.forEach((y,j)=>{
+      if((i==0&&j==0)||(i==0&&j==n-1)||(i==n-1&&j==0))return;
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)set(x+dx,y+dy,Math.max(Math.abs(dx),Math.abs(dy))!=1);
+    }));
+  }
+  function format(mask){
+    let rem=mask; // level M bits are 00
+    for(let i=0;i<10;i++)rem=(rem<<1)^((rem>>>9)*0x537);
+    const f=((mask<<10)|rem)^0x5412,g=i=>(f>>>i)&1;
+    for(let i=0;i<=5;i++)set(8,i,g(i));
+    set(8,7,g(6));set(8,8,g(7));set(7,8,g(8));
+    for(let i=9;i<15;i++)set(14-i,8,g(i));
+    for(let i=0;i<8;i++)set(size-1-i,8,g(i));
+    for(let i=8;i<15;i++)set(8,size-15+i,g(i));
+    set(8,size-8,1);
+  }
+  format(0);
+  if(v>6){
+    let rem=v;for(let i=0;i<12;i++)rem=(rem<<1)^((rem>>>11)*0x1F25);
+    const b=(v<<12)|rem;
+    for(let i=0;i<18;i++){const a=size-11+i%3,c=Math.floor(i/3),d=(b>>>i)&1;set(a,c,d);set(c,a,d)}
+  }
+  // Place data in zigzag
+  let i=0;
+  for(let right=size-1;right>=1;right-=2){
+    if(right==6)right=5;
+    for(let t=0;t<size;t++)for(let j=0;j<2;j++){
+      const x=right-j,y=((right+1)&2)==0?size-1-t:t;
+      if(!fixed[y][x]&&i<all.length*8){m[y][x]=!!((all[i>>>3]>>>(7-(i&7)))&1);i++}
+    }
+  }
+  // Pick the mask with the best score
+  const MASK=[(x,y)=>(x+y)%2,(x,y)=>y%2,(x,y)=>x%3,(x,y)=>(x+y)%3,(x,y)=>(Math.floor(x/3)+Math.floor(y/2))%2,
+    (x,y)=>x*y%2+x*y%3,(x,y)=>(x*y%2+x*y%3)%2,(x,y)=>((x+y)%2+x*y%3)%2];
+  const apply=k=>{for(let y=0;y<size;y++)for(let x=0;x<size;x++)if(!fixed[y][x]&&MASK[k](x,y)==0)m[y][x]=!m[y][x]};
+  function score(){
+    let s=0,dark=0;
+    const lines=m.map(r=>r.map(Number).join(''));
+    for(let x=0;x<size;x++)lines.push(m.map(r=>+r[x]).join(''));
+    for(const l of lines){
+      for(const run of l.match(/0+|1+/g))if(run.length>=5)s+=run.length-2;
+      s+=40*(l.match(/(?=10111010000|00001011101)/g)||[]).length;
+    }
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+      if(m[y][x])dark++;
+      if(x<size-1&&y<size-1&&m[y][x]==m[y][x+1]&&m[y][x]==m[y+1][x]&&m[y][x]==m[y+1][x+1])s+=3;
+    }
+    return s+10*Math.floor(Math.abs(dark*20-size*size*10)/(size*size));
+  }
+  let best=0,low=Infinity;
+  for(let k=0;k<8;k++){apply(k);format(k);const s=score();if(s<low){low=s;best=k}apply(k)}
+  apply(best);format(best);
+  return m;
+}
+
+// ===== UI =====
+const $=id=>document.getElementById(id);
+function generate(){
+  const t=$('text').value.trim();
+  $('out').style.display='none';$('msg').textContent='';
+  if(!t){$('msg').textContent='Write a text or URL first.';return}
+  const m=makeQR(t);
+  if(!m){$('msg').textContent='Text is too long. Make it shorter.';return}
+  const scale=10,quiet=4,c=document.createElement('canvas');
+  c.width=c.height=(m.length+quiet*2)*scale;
+  const g=c.getContext('2d');
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+  g.fillStyle='#000';
+  m.forEach((r,y)=>r.forEach((d,x)=>{if(d)g.fillRect((x+quiet)*scale,(y+quiet)*scale,scale,scale)}));
+  $('img').src=c.toDataURL('image/png');
+  $('out').style.display='block';
+}
+$('gen').onclick=generate;
+$('text').onkeydown=e=>{if(e.key=='Enter')generate()};
+$('clear').onclick=()=>{$('text').value='';$('out').style.display='none';$('msg').textContent='';$('text').focus()};
+function download(){const a=document.createElement('a');a.href=$('img').src;a.download='qr-code.png';document.body.appendChild(a);a.click();a.remove()}
+$('save').onclick=download;
+</script>
+</body>
+</html>
